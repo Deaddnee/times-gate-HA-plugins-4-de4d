@@ -33,7 +33,7 @@ from .live import SCREENS as LIVE, Live, render
 
 DOMAIN = "times_gate_gifs"
 GATE = "divoom_times_gate"
-VERSION = "1.4.3"
+VERSION = "1.4.4"
 MAX_UPLOAD = 100 * 1024 * 1024
 FILE_NAME = re.compile(r"[0-9a-f]{32}_[0-4]\.gif")
 BANKS = 5

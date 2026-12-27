@@ -460,10 +460,13 @@ def live_kills(m: dict[str, Any]) -> Image.Image:
     return c.image
 
 
+def _dead(m: dict[str, Any]) -> bool:
+    return not m["alive"] and not m["over"] and m["phase"] not in ("warmup", "intermission")
+
+
 def live_cat(m: dict[str, Any]) -> Image.Image:
     c = Canvas()
-    waiting = m["phase"] in ("warmup", "intermission") or m["over"]
-    down = not m["alive"] and not waiting
+    down = _dead(m)
     c.cat((10, 4, 118, 92), PINK if down else WHITE)
     if down:
         words, color = "you died", PINK
@@ -501,6 +504,10 @@ def live_round(m: dict[str, Any]) -> Image.Image:
         words, color = ("round", "won" if ours else "lost"), BLUE if ours else PINK
     elif m["turn"] == "freezetime":
         words, color = ("buy", "time"), BLUE
+    elif m["over"]:
+        words, color = ("match", "over"), WHITE
+    elif _dead(m):
+        words, color = ("you're", "dead"), PINK
     else:
         words, color = ("round", "live"), WHITE
     c.dots(4, 4, 123, 85, color)
