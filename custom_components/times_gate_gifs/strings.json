@@ -1,0 +1,10 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Times Gate GIFs",
+        "description": "Adds a sidebar page for putting GIFs and pictures on your Times Gate."
+      }
+    }
+  }
+}

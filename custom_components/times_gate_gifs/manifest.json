@@ -1,0 +1,26 @@
+{
+  "domain": "times_gate_gifs",
+  "name": "Times Gate GIFs",
+  "after_dependencies": [
+    "divoom_times_gate"
+  ],
+  "codeowners": [
+    "@Deaddnee"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "http",
+    "network",
+    "frontend",
+    "panel_custom"
+  ],
+  "documentation": "https://github.com/Deaddnee/times-gate-HA-plugins-4-de4d",
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/Deaddnee/times-gate-HA-plugins-4-de4d/issues",
+  "requirements": [
+    "Pillow>=10.1.0"
+  ],
+  "single_config_entry": true,
+  "version": "1.4.3"
+}
