@@ -181,9 +181,12 @@ class Cs2:
             "round": _int(game.get("round")) + 1,
             "turn": str(turn.get("phase") or ""),
             "bomb": str(turn.get("bomb") or ""),
-            "won": turn.get("win_team"),
             "alive": _int(state.get("health")) > 0 if mine else False,
         }
+        match["before"] = (
+            old.get("before", (ct, t)) if match["turn"] == "over" else (ct, t)
+        )
+        match["result"] = _result(match, turn.get("win_team"), (ct, t), old)
         for key in ("kills", "assists", "deaths", "mvps"):
             match[key] = _int(stats.get(key)) if mine and stats else old.get(key, 0)
         for key in ("money", "round_kills", "equip_value"):
@@ -212,7 +215,7 @@ class Cs2:
             while self._dirty:
                 self._dirty = False
                 await self._redraw()
-                await asyncio.sleep(3)
+                await asyncio.sleep(1.5)
         finally:
             self._drawing = False
 
@@ -315,6 +318,23 @@ class Cs2:
             "last": self.last or (self.results[-1] if self.results else None),
             "form": form,
         }
+
+
+def _result(
+    match: dict[str, Any], winner: Any, now: tuple[int, int], old: dict[str, Any]
+) -> str:
+    """How the round went for you. Kept through buy time, so there's time to see it."""
+    if match["turn"] == "freezetime":
+        return old.get("result", "")
+    if match["turn"] != "over":
+        return ""
+    if winner not in ("CT", "T"):
+        # The game didn't say, so see whose score went up.
+        ct, t = match["before"]
+        winner = "CT" if now[0] > ct else "T" if now[1] > t else None
+    if winner and match["team"]:
+        return "won" if winner == match["team"] else "lost"
+    return old.get("result") or "over"
 
 
 def _outcome(row: dict[str, Any]) -> str:
@@ -493,19 +513,34 @@ def live_money(m: dict[str, Any]) -> Image.Image:
     return c.image
 
 
+def _aside(m: dict[str, Any]) -> str:
+    """The small line under the box: whatever the box itself leaves out."""
+    if m["over"] or m["turn"] == "freezetime":
+        return ""
+    if m["result"]:
+        return f"bomb {m['bomb']}" if m["bomb"] in ("exploded", "defused") else ""
+    if m["bomb"] == "planted":
+        if _dead(m):
+            return "you're dead"
+        return {"CT": "go defuse", "T": "guard it"}.get(m["team"], "")
+    if m["bomb"] and _dead(m):
+        return "you're dead"
+    return "watching" if _dead(m) else ""
+
+
 def live_round(m: dict[str, Any]) -> Image.Image:
     c = Canvas()
-    if m["bomb"] == "planted":
+    if m["over"]:
+        words, color = ("match", "over"), WHITE
+    elif m["result"]:
+        words = ("round", m["result"])
+        color = {"won": BLUE, "lost": PINK}.get(m["result"], WHITE)
+    elif m["bomb"] == "planted":
         words, color = ("bomb", "planted"), PINK
     elif m["bomb"] in ("exploded", "defused"):
         words, color = ("bomb", m["bomb"]), WHITE
-    elif m["turn"] == "over" and m["won"]:
-        ours = m["won"] == m["team"]
-        words, color = ("round", "won" if ours else "lost"), BLUE if ours else PINK
     elif m["turn"] == "freezetime":
         words, color = ("buy", "time"), BLUE
-    elif m["over"]:
-        words, color = ("match", "over"), WHITE
     elif _dead(m):
         words, color = ("you're", "dead"), PINK
     else:
@@ -513,8 +548,9 @@ def live_round(m: dict[str, Any]) -> Image.Image:
     c.dots(4, 4, 123, 85, color)
     c.text((64, 40), words[0], c.biggest(words[0], ace, 104, 24), WHITE, "ms")
     c.text((64, 67), words[1], c.biggest(words[1], ace, 104, 24), color, "ms")
-    c.text((5, 116), "mvps", mono(13), GREY)
-    c.text((123, 117), str(m["mvps"]), ace(20), WHITE, "rs")
+    c.text((64, 100), _aside(m), mono(12), GREY, "ms")
+    c.text((5, 121), "mvps", mono(12), GREY)
+    c.text((123, 122), str(m["mvps"]), ace(16), WHITE, "rs")
     return c.image
 
 
