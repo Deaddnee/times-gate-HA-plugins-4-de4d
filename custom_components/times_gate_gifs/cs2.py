@@ -40,7 +40,7 @@ AVERAGES = (
     (20000, {"aim": 79, "utility": 61, "ttd": 559, "strafe": 79, "crosshair": 8.13,
              "headshot": 22, "spray": 34, "accuracy": 35}),
 )
-# What scrolls past on the skill screen: the empty and full ends of its bar, and how the
+# What the skill screen flips through: the empty and full ends of its bar, and how the
 # number is written. Where the full end is the smaller number, lower is better.
 SKILLS = {
     "aim": (0, 100, "{:.0f}"),
@@ -53,9 +53,7 @@ SKILLS = {
     "accuracy": (10, 50, "{:.0f}%"),
 }
 ROW = 27
-# Each row waits, then slides away. The device plays at most 40 frames, all equally long.
-STEPS = (0, 0, 0, 9, 18)
-BEAT = 300
+FLIP = 10  # Seconds each page of skills stays up.
 
 def _int(value: Any) -> int:
     try:
@@ -489,8 +487,8 @@ def _skill_row(c: Canvas, y: int, key: str, value: float, color, target: float |
         c.draw.rectangle((x - 1, y + 15, x, y + 25), WHITE)
 
 
-def ratings(d: dict[str, Any]) -> Image.Image | list[Image.Image]:
-    """Your skills, scrolling past three at a time."""
+def ratings(d: dict[str, Any], page: int | None = None) -> Image.Image:
+    """Your skills, three at a time, flipping to the next three every few seconds."""
     c = Canvas()
     skills = _skills(d)
     if not skills:
@@ -499,24 +497,19 @@ def ratings(d: dict[str, Any]) -> Image.Image | list[Image.Image]:
     goal = _goal(d["premier"], skills)
     if goal:
         c.text((123, 19), f"{goal[0] // 1000}k", ace(12), GREY, "rs")
-    _credit(c)
-    # Every row on one tall strip, with the first three again at the end to loop.
     names = list(skills)
-    scrolls = len(names) > 3
-    strip = Canvas(Image.new("RGB", (128, ROW * (len(names) + 3)), (0, 0, 0)))
-    for index in range(len(names) + (3 if scrolls else 0)):
-        spot = index % len(names)
-        key = names[spot]
-        color = (BLUE, PINK, WHITE)[spot % 3]
-        _skill_row(strip, index * ROW, key, skills[key], color, goal[1][key] if goal else None)
-    frames = []
-    for row in range(len(names) if scrolls else 1):
-        for step in STEPS if scrolls else (0,):
-            frame = c.image.copy()
-            top = row * ROW + step
-            frame.paste(strip.image.crop((0, top, 128, top + ROW * 3)), (0, 31))
-            frames.append(frame)
-    return frames if scrolls else frames[0]
+    if page is None:
+        # Goes by the clock, so asking again in between draws the same page.
+        page = int(time.time() - 0.5) // FLIP
+    first = page % -(-len(names) // 3) * 3
+    for row, color in enumerate((BLUE, PINK, WHITE)):
+        if row >= len(names):
+            break
+        # A last page that comes up short is topped up from the start.
+        key = names[(first + row) % len(names)]
+        _skill_row(c, 31 + row * ROW, key, skills[key], color, goal[1][key] if goal else None)
+    _credit(c)
+    return c.image
 
 
 def totals(d: dict[str, Any]) -> Image.Image:
@@ -645,7 +638,7 @@ LIVE_TILES = (live_score, live_kills, live_cat, live_money, live_round)
 IDLE_TILES = (rank, last, form, ratings, totals)
 
 
-def draw(key: str, tile: int, d: dict[str, Any]) -> Image.Image | list[Image.Image]:
+def draw(key: str, tile: int, d: dict[str, Any]) -> Image.Image:
     match = d["live"]
     if key == "csrank":
         return rank(d)

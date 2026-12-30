@@ -33,7 +33,7 @@ from .live import SCREENS as LIVE, Live, render
 
 DOMAIN = "times_gate_gifs"
 GATE = "divoom_times_gate"
-VERSION = "1.5.0"
+VERSION = "1.5.1"
 MAX_UPLOAD = 100 * 1024 * 1024
 FILE_NAME = re.compile(r"[0-9a-f]{32}_[0-4]\.gif")
 BANKS = 5
@@ -200,15 +200,20 @@ class Library:
             return {"cs2": self.cs2.data()}
         return await self.live.collect(key)
 
-    async def redraw_cs2(self) -> None:
+    async def redraw_cs2(self, which: str = "live:cs") -> None:
         """Repaint right away, for a match in progress."""
         for entry in self.hass.config_entries.async_entries(GATE):
             if entry.state is ConfigEntryState.LOADED and any(
-                str(screen["item"]).startswith("live:cs") for screen in self.screens(entry)
+                str(screen["item"]).startswith(which) for screen in self.screens(entry)
             ):
                 refresh = getattr(entry.runtime_data, "async_refresh", None)
                 if refresh:
                     await refresh()
+
+    async def flip(self, _now: Any) -> None:
+        """Between ticks, turn the skill screen's page. A match redraws itself."""
+        if not self.cs2.live:
+            await self.redraw_cs2("live:cspage")
 
     async def cs2_config(self) -> str:
         """The file that tells CS2 to report here."""
@@ -596,9 +601,7 @@ class LiveView(HomeAssistantView):
             render, match[1], int(match[2]), data
         )
         return web.Response(
-            body=body,
-            content_type="image/gif" if body.startswith(b"GIF8") else "image/png",
-            headers={"Cache-Control": "no-store"},
+            body=body, content_type="image/png", headers={"Cache-Control": "no-store"}
         )
 
 
@@ -623,6 +626,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
     entry.async_on_unload(
         async_track_time_change(hass, library.tick, second=[1, 21, 41])
+    )
+    entry.async_on_unload(
+        async_track_time_change(hass, library.flip, second=[11, 31, 51])
     )
     await panel_custom.async_register_panel(
         hass,
