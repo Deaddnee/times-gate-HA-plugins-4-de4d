@@ -1,6 +1,7 @@
 """Turn any picture or GIF into something the Times Gate can play."""
 from __future__ import annotations
 
+from io import BytesIO
 from pathlib import Path
 
 from PIL import Image, ImageOps
@@ -64,7 +65,7 @@ def _force_change(frame: Image.Image, previous: Image.Image) -> None:
         frame.putpixel((0, 0), 1)
 
 
-def _save(frames: list[Image.Image], beat: int, target: Path) -> None:
+def _save(frames: list[Image.Image], beat: int, target: Path | BytesIO) -> None:
     out: list[Image.Image] = []
     for frame in frames:
         image = frame.quantize(256)
@@ -81,6 +82,13 @@ def _save(frames: list[Image.Image], beat: int, target: Path) -> None:
         disposal=1,
         optimize=False,
     )
+
+
+def animate(frames: list[Image.Image], beat: int) -> bytes:
+    """A GIF of frames that are already the right size."""
+    out = BytesIO()
+    _save(frames, beat, out)
+    return out.getvalue()
 
 
 def convert(

@@ -33,7 +33,7 @@ from .live import SCREENS as LIVE, Live, render
 
 DOMAIN = "times_gate_gifs"
 GATE = "divoom_times_gate"
-VERSION = "1.4.5"
+VERSION = "1.5.0"
 MAX_UPLOAD = 100 * 1024 * 1024
 FILE_NAME = re.compile(r"[0-9a-f]{32}_[0-4]\.gif")
 BANKS = 5
@@ -596,7 +596,9 @@ class LiveView(HomeAssistantView):
             render, match[1], int(match[2]), data
         )
         return web.Response(
-            body=body, content_type="image/png", headers={"Cache-Control": "no-store"}
+            body=body,
+            content_type="image/gif" if body.startswith(b"GIF8") else "image/png",
+            headers={"Cache-Control": "no-store"},
         )
 
 

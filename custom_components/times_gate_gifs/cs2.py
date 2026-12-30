@@ -27,7 +27,35 @@ VANITY = re.compile(r"steamcommunity\.com/id/([A-Za-z0-9_-]{2,32})")
 FRESH = 50  # The game checks in every 20 seconds; after this it's closed.
 KEEP = 1800
 PREMIER = "11"
-
+# The average player in each Premier band. The API doesn't send these: they're read off
+# Leetify's profile pages (December 2026), except time to damage, which is from its data
+# library (November 2026).
+AVERAGES = (
+    (5000, {"aim": 46, "utility": 51, "ttd": 640, "strafe": 71, "crosshair": 9.76,
+            "headshot": 17, "spray": 30, "accuracy": 31}),
+    (10000, {"aim": 58, "utility": 56, "ttd": 611, "strafe": 75, "crosshair": 9.15,
+             "headshot": 18, "spray": 32, "accuracy": 32}),
+    (15000, {"aim": 69, "utility": 58, "ttd": 584, "strafe": 78, "crosshair": 8.65,
+             "headshot": 20, "spray": 33, "accuracy": 33}),
+    (20000, {"aim": 79, "utility": 61, "ttd": 559, "strafe": 79, "crosshair": 8.13,
+             "headshot": 22, "spray": 34, "accuracy": 35}),
+)
+# What scrolls past on the skill screen: the empty and full ends of its bar, and how the
+# number is written. Where the full end is the smaller number, lower is better.
+SKILLS = {
+    "aim": (0, 100, "{:.0f}"),
+    "utility": (0, 100, "{:.0f}"),
+    "ttd": (800, 400, "{:.0f}ms"),
+    "strafe": (40, 100, "{:.0f}%"),
+    "crosshair": (15, 5, "{:.1f}°"),
+    "headshot": (0, 40, "{:.0f}%"),
+    "spray": (10, 50, "{:.0f}%"),
+    "accuracy": (10, 50, "{:.0f}%"),
+}
+ROW = 27
+# Each row waits, then slides away. The device plays at most 40 frames, all equally long.
+STEPS = (0, 0, 0, 9, 18)
+BEAT = 300
 
 def _int(value: Any) -> int:
     try:
@@ -313,6 +341,7 @@ class Cs2:
             "premier": _dict(profile.get("ranks")).get("premier") or (ranks[-1] if ranks else None),
             "history": ranks[-30:],
             "rating": _dict(profile.get("rating")),
+            "stats": _dict(profile.get("stats")),
             "winrate": profile.get("winrate"),
             "total": profile.get("total_matches"),
             "last": self.last or (self.results[-1] if self.results else None),
@@ -339,6 +368,41 @@ def _result(
 
 def _outcome(row: dict[str, Any]) -> str:
     return "win" if row["us"] > row["them"] else "loss" if row["us"] < row["them"] else "tie"
+
+
+def _skills(d: dict[str, Any]) -> dict[str, float]:
+    """The numbers for the skill screen, leaving out any Leetify didn't send."""
+    stats = d["stats"]
+    strafe = next(
+        (v for k, v in stats.items() if re.match("counter_strafing.*good.*ratio", k)), None
+    )
+    found = {
+        "aim": d["rating"].get("aim"),
+        "utility": d["rating"].get("utility"),
+        "ttd": stats.get("reaction_time_ms") or None,
+        "strafe": strafe,
+        "crosshair": stats.get("preaim") or None,
+        "headshot": stats.get("accuracy_head"),
+        "spray": stats.get("spray_accuracy"),
+        "accuracy": stats.get("accuracy_enemy_spotted"),
+    }
+    return {k: v for k, v in found.items() if isinstance(v, (int, float))}
+
+
+def _share(key: str, value: float) -> float:
+    """How full a skill's bar is, from 0 to 1."""
+    empty, full, _ = SKILLS[key]
+    return max(0.0, min(1.0, (value - empty) / (full - empty)))
+
+
+def _goal(premier: Any, skills: dict[str, float]) -> tuple[int, dict[str, float]] | None:
+    """The nearest band above yours that you don't already beat in every skill."""
+    for start, averages in AVERAGES if premier else ():
+        if start > premier and any(
+            _share(key, value) < _share(key, averages[key]) for key, value in skills.items()
+        ):
+            return start, averages
+    return None
 
 
 # --- drawing ---------------------------------------------------------------
@@ -415,21 +479,44 @@ def form(d: dict[str, Any]) -> Image.Image:
     return c.image
 
 
-def ratings(d: dict[str, Any]) -> Image.Image:
-    c, r = Canvas(), d["rating"]
-    if not r:
+def _skill_row(c: Canvas, y: int, key: str, value: float, color, target: float | None):
+    c.text((5, y + 13), key, mono(12), GREY)
+    c.text((123, y + 13), SKILLS[key][2].format(value), ace(14), WHITE, "rs")
+    c.bar(5, y + 18, 118, _share(key, value), color)
+    if target is not None:
+        x = 5 + round(118 * _share(key, target))
+        c.draw.rectangle((x - 2, y + 15, x + 1, y + 25), (0, 0, 0))
+        c.draw.rectangle((x - 1, y + 15, x, y + 25), WHITE)
+
+
+def ratings(d: dict[str, Any]) -> Image.Image | list[Image.Image]:
+    """Your skills, scrolling past three at a time."""
+    c = Canvas()
+    skills = _skills(d)
+    if not skills:
         return _waiting(c, d, "skill")
     c.title("skill")
-    rows = (("aim", "aim", BLUE), ("position", "positioning", PINK), ("utility", "utility", WHITE))
-    for index, (label, key, color) in enumerate(rows):
-        y = 44 + index * 27
-        value = r.get(key)
-        c.text((5, y), label, mono(12), GREY)
-        if isinstance(value, (int, float)):
-            c.text((123, y), f"{value:.0f}", ace(14), WHITE, "rs")
-            c.bar(5, y + 5, 118, value / 100, color)
+    goal = _goal(d["premier"], skills)
+    if goal:
+        c.text((123, 19), f"{goal[0] // 1000}k", ace(12), GREY, "rs")
     _credit(c)
-    return c.image
+    # Every row on one tall strip, with the first three again at the end to loop.
+    names = list(skills)
+    scrolls = len(names) > 3
+    strip = Canvas(Image.new("RGB", (128, ROW * (len(names) + 3)), (0, 0, 0)))
+    for index in range(len(names) + (3 if scrolls else 0)):
+        spot = index % len(names)
+        key = names[spot]
+        color = (BLUE, PINK, WHITE)[spot % 3]
+        _skill_row(strip, index * ROW, key, skills[key], color, goal[1][key] if goal else None)
+    frames = []
+    for row in range(len(names) if scrolls else 1):
+        for step in STEPS if scrolls else (0,):
+            frame = c.image.copy()
+            top = row * ROW + step
+            frame.paste(strip.image.crop((0, top, 128, top + ROW * 3)), (0, 31))
+            frames.append(frame)
+    return frames if scrolls else frames[0]
 
 
 def totals(d: dict[str, Any]) -> Image.Image:
@@ -558,7 +645,7 @@ LIVE_TILES = (live_score, live_kills, live_cat, live_money, live_round)
 IDLE_TILES = (rank, last, form, ratings, totals)
 
 
-def draw(key: str, tile: int, d: dict[str, Any]) -> Image.Image:
+def draw(key: str, tile: int, d: dict[str, Any]) -> Image.Image | list[Image.Image]:
     match = d["live"]
     if key == "csrank":
         return rank(d)

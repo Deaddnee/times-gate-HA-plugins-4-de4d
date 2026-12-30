@@ -15,6 +15,8 @@ from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.util import dt as dt_util
 
+from .convert import animate
+
 S = 128
 BLACK = (0, 0, 0)
 WHITE = (255, 255, 255)
@@ -528,6 +530,8 @@ def render(key: str, tile: int, data: dict[str, Any]) -> bytes:
         from . import cs2  # noqa: PLC0415 - it draws with the tools above
 
         image = cs2.draw(key, tile, data["cs2"])
+        if isinstance(image, list):
+            return animate(image, cs2.BEAT)
     elif SCREENS[key][1] > 1:
         image = globals()[f"draw_{key}"](data, tile)
     else:
