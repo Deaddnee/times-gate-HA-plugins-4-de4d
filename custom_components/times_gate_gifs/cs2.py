@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timedelta
 import re
 import time
 from typing import Any
@@ -18,6 +19,7 @@ from PIL import Image
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.util import dt as dt_util
 
 from .live import BLUE, DIM, GREY, PINK, WHITE, Canvas, ace, mono
 
@@ -26,6 +28,10 @@ STEAM_ID = re.compile(r"7656119\d{10}")
 VANITY = re.compile(r"steamcommunity\.com/id/([A-Za-z0-9_-]{2,32})")
 FRESH = 50  # The game checks in every 20 seconds; after this it's closed.
 KEEP = 1800
+RETRY = 300  # While Leetify is still working through a match you just finished.
+GIVE_UP = 7200
+MODES = ("competitive", "premier", "scrimcomp2v2")  # Not casual, deathmatch and so on.
+DAY_STARTS = 6  # So a session past midnight counts as one evening.
 PREMIER = "11"
 # The average player in each Premier band. The API doesn't send these: they're read off
 # Leetify's profile pages (December 2026), except time to damage, which is from its data
@@ -69,6 +75,19 @@ def _dict(value: Any) -> dict[str, Any]:
 def _map(name: Any) -> str:
     name = str(name or "?").rsplit("/", 1)[-1]
     return re.sub(r"^(de|cs|ar|gd|dz)_", "", name).replace("_", " ").lower()[:24]
+
+
+def _when(value: Any) -> float:
+    """Leetify's time for a match, in seconds. 0 if there isn't one."""
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _day_start(now: datetime) -> float:
+    start = now.replace(hour=DAY_STARTS, minute=0, second=0, microsecond=0)
+    return (start if start <= now else start - timedelta(days=1)).timestamp()
 
 
 class Cs2:
@@ -218,13 +237,22 @@ class Cs2:
         for key in ("money", "round_kills", "equip_value"):
             match[key] = _int(state.get(key)) if mine and state else old.get(key, 0)
         self.match = match
-        if match["over"] and not old.get("over") and before is not None and not fresh_map:
+        if (
+            match["over"]
+            and not old.get("over")
+            and before is not None
+            and not fresh_map
+            and match["mode"] in MODES
+        ):
             self.results = [
                 *self.results[-29:],
-                {k: match[k] for k in ("map", "us", "them", "kills", "assists", "deaths")},
+                {
+                    **{k: match[k] for k in ("map", "us", "them", "kills", "assists", "deaths")},
+                    "at": time.time(),
+                },
             ]
             # Leetify needs a few minutes to work through the demo.
-            self._due = max(time.monotonic() + 300, 0.0)
+            self._due = time.monotonic() + RETRY
             await self._save()
         if match != before:
             self._request_redraw()
@@ -277,6 +305,9 @@ class Cs2:
             return
         self.profile = profile if isinstance(profile, dict) else None
         self.last = self._line(matches, steam_id)
+        waiting = self._missing()
+        if waiting and time.time() - waiting[-1]["at"] < GIVE_UP:
+            self._due = time.monotonic() + RETRY
 
     async def _get(self, path: str, steam_id: str) -> Any:
         async with async_get_clientsession(self.hass).get(
@@ -313,23 +344,64 @@ class Cs2:
                         "assists": _int(stats.get("total_assists")),
                         "deaths": _int(stats.get("total_deaths")),
                         "adr": stats.get("dpr"),
+                        "at": _when(match.get("finished_at")),
                     }
         return None
+
+    def _recent(self) -> list[dict[str, Any]]:
+        """Leetify's list of your matches, oldest first."""
+        rows = (self.profile or {}).get("recent_matches") or []
+        return sorted(
+            (m for m in rows if isinstance(m, dict)), key=lambda m: _when(m.get("finished_at"))
+        )
+
+    def _missing(self) -> list[dict[str, Any]]:
+        """Matches seen here that Leetify doesn't have, or not yet."""
+        known = [
+            (_when(m.get("finished_at")), _map(m.get("map_name")), m.get("score"))
+            for m in self._recent()
+        ]
+        if self.last:
+            known.append((self.last["at"], self.last["map"], [self.last["us"], self.last["them"]]))
+
+        def has(row: dict[str, Any]) -> bool:
+            score = sorted((row["us"], row["them"]))
+            return any(
+                abs(at - row["at"]) < 600
+                or (
+                    abs(at - row["at"]) < 10800
+                    and where == row["map"]
+                    and isinstance(points, list)
+                    and sorted(map(_int, points)) == score
+                )
+                for at, where, points in known
+            )
+
+        return [row for row in self.results if row.get("at") and not has(row)]
 
     def data(self) -> dict[str, Any]:
         """Everything the screens draw."""
         self._refresh()
         profile = self.profile or {}
-        recent = sorted(
-            (m for m in profile.get("recent_matches") or [] if isinstance(m, dict)),
-            key=lambda m: str(m.get("finished_at")),
-        )
-        ranks = [_int(m.get("rank")) for m in recent if str(m.get("rank_type")) == PREMIER]
-        ranks = [rank for rank in ranks if rank > 0]
+        recent, missing = self._recent(), self._missing()
+        # Your Premier rating after each match that has one.
+        rated = [
+            (_when(m.get("finished_at")), _int(m.get("rank")))
+            for m in recent
+            if str(m.get("rank_type")) == PREMIER and _int(m.get("rank")) > 0
+        ]
+        ranks = [rating for _, rating in rated]
         if profile:
-            form = [str(m.get("outcome")) for m in recent][-10:]
+            games = sorted(
+                [(_when(m.get("finished_at")), str(m.get("outcome"))) for m in recent]
+                + [(row["at"], _outcome(row)) for row in missing]
+            )
         else:
-            form = [_outcome(r) for r in self.results][-10:]
+            games = [(row.get("at") or 0.0, _outcome(row)) for row in self.results]
+        last = self.last or (self.results[-1] if self.results else None)
+        if missing and (not last or missing[-1]["at"] > (last.get("at") or 0)):
+            last = missing[-1]
+        now = dt_util.now()
         return {
             "live": self.match if self.live else None,
             "known": bool(self.steam_id),
@@ -338,13 +410,34 @@ class Cs2:
             "leetify": bool(profile),
             "premier": _dict(profile.get("ranks")).get("premier") or (ranks[-1] if ranks else None),
             "history": ranks[-30:],
+            "change": ranks[-1] - ranks[-2] if len(ranks) > 1 else None,
             "rating": _dict(profile.get("rating")),
             "stats": _dict(profile.get("stats")),
             "winrate": profile.get("winrate"),
             "total": profile.get("total_matches"),
-            "last": self.last or (self.results[-1] if self.results else None),
-            "form": form,
+            "last": last,
+            "form": [outcome for _, outcome in games][-10:],
+            "today": _today(games, rated, now),
         }
+
+
+def _today(
+    games: list[tuple[float, str]], rated: list[tuple[float, int]], now: datetime
+) -> dict[str, Any] | None:
+    """Your record since this morning, and what it did to your rating."""
+    start = _day_start(now)
+    outcomes = [outcome for at, outcome in games if at >= start]
+    if not outcomes:
+        return None
+    before = [rating for at, rating in rated if at < start]
+    after = [rating for at, rating in rated if at >= start]
+    return {
+        "name": "today" if DAY_STARTS <= now.hour < 18 else "tonight",
+        "won": outcomes.count("win"),
+        "lost": outcomes.count("loss"),
+        "tied": outcomes.count("tie"),
+        "change": after[-1] - before[-1] if before and after else None,
+    }
 
 
 def _result(
@@ -426,6 +519,10 @@ def _waiting(c: Canvas, d: dict[str, Any], title: str) -> Image.Image:
     return c.image
 
 
+def _swing(change: int):
+    return BLUE if change > 0 else PINK if change < 0 else GREY
+
+
 def rank(d: dict[str, Any]) -> Image.Image:
     c = Canvas()
     if not d["premier"]:
@@ -434,6 +531,8 @@ def rank(d: dict[str, Any]) -> Image.Image:
             return c.image
         return _waiting(c, d, "premier")
     c.title("premier")
+    if d["change"] is not None:
+        c.text((123, 19), f"{d['change']:+,}", ace(12), _swing(d["change"]), "rs")
     number = f"{d['premier']:,}"
     c.text((64, 66), number, c.biggest(number, ace, 118, 34), WHITE, "ms")
     history = d["history"]
@@ -515,7 +614,21 @@ def ratings(d: dict[str, Any], page: int | None = None) -> Image.Image:
 
 
 def totals(d: dict[str, Any]) -> Image.Image:
-    c = Canvas()
+    c, day = Canvas(), d["today"]
+    if day:
+        c.title(day["name"])
+        record = f"{day['won']}-{day['lost']}"
+        c.text((5, 60), record, c.biggest(record, ace, 118, 32), WHITE)
+        c.text((5, 74), "won-lost", mono(12), PINK)
+        if day["tied"]:
+            c.text((123, 74), f"{day['tied']} tied", mono(12), GREY, "rs")
+        change = day["change"]
+        if change is not None:
+            c.text((5, 100), f"{change:+,}", ace(20), _swing(change))
+            c.text((123, 100), "rating", mono(12), GREY, "rs")
+        if d["leetify"]:
+            _credit(c)
+        return c.image
     if d["total"] is None:
         return _waiting(c, d, "career")
     c.title("career")
