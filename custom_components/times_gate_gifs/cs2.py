@@ -393,14 +393,18 @@ def _share(key: str, value: float) -> float:
     return max(0.0, min(1.0, (value - empty) / (full - empty)))
 
 
-def _goal(premier: Any, skills: dict[str, float]) -> tuple[int, dict[str, float]] | None:
-    """The nearest band above yours that you don't already beat in every skill."""
-    for start, averages in AVERAGES if premier else ():
-        if start > premier and any(
+def _goal(premier: Any, skills: dict[str, float]) -> tuple[int, dict[str, float]]:
+    """The nearest band above yours that you don't already beat in every skill.
+
+    Without a rating it starts from the lowest band. Past the highest band with
+    averages, that one stays up to compare with.
+    """
+    for start, averages in AVERAGES:
+        if start > (premier or 0) and any(
             _share(key, value) < _share(key, averages[key]) for key, value in skills.items()
         ):
             return start, averages
-    return None
+    return AVERAGES[-1]
 
 
 # --- drawing ---------------------------------------------------------------
@@ -477,14 +481,13 @@ def form(d: dict[str, Any]) -> Image.Image:
     return c.image
 
 
-def _skill_row(c: Canvas, y: int, key: str, value: float, color, target: float | None):
+def _skill_row(c: Canvas, y: int, key: str, value: float, color, target: float):
     c.text((5, y + 13), key, mono(12), GREY)
     c.text((123, y + 13), SKILLS[key][2].format(value), ace(14), WHITE, "rs")
     c.bar(5, y + 18, 118, _share(key, value), color)
-    if target is not None:
-        x = 5 + round(118 * _share(key, target))
-        c.draw.rectangle((x - 2, y + 15, x + 1, y + 25), (0, 0, 0))
-        c.draw.rectangle((x - 1, y + 15, x, y + 25), WHITE)
+    x = 5 + round(118 * _share(key, target))
+    c.draw.rectangle((x - 2, y + 15, x + 1, y + 25), (0, 0, 0))
+    c.draw.rectangle((x - 1, y + 15, x, y + 25), WHITE)
 
 
 def ratings(d: dict[str, Any], page: int | None = None) -> Image.Image:
@@ -494,9 +497,8 @@ def ratings(d: dict[str, Any], page: int | None = None) -> Image.Image:
     if not skills:
         return _waiting(c, d, "skill")
     c.title("skill")
-    goal = _goal(d["premier"], skills)
-    if goal:
-        c.text((123, 19), f"{goal[0] // 1000}k", ace(12), GREY, "rs")
+    band, averages = _goal(d["premier"], skills)
+    c.text((123, 19), f"{band // 1000}k", ace(12), GREY, "rs")
     names = list(skills)
     if page is None:
         # Goes by the clock, so asking again in between draws the same page.
@@ -507,7 +509,7 @@ def ratings(d: dict[str, Any], page: int | None = None) -> Image.Image:
             break
         # A last page that comes up short is topped up from the start.
         key = names[(first + row) % len(names)]
-        _skill_row(c, 31 + row * ROW, key, skills[key], color, goal[1][key] if goal else None)
+        _skill_row(c, 31 + row * ROW, key, skills[key], color, averages[key])
     _credit(c)
     return c.image
 
